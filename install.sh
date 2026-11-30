@@ -11,7 +11,7 @@
 #
 # Volvelo a correr cuantas veces quieras: cada paso verifica antes de
 # cambiar.
-#testing update button
+#testing update buttonnnn
 set -euo pipefail
 
 aqui="$(cd "$(dirname "$0")" && pwd)"
