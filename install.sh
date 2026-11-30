@@ -108,6 +108,12 @@ systemctl enable rlink-setup.service   >/dev/null 2>&1 || true
 systemctl enable rlink-cmd.service     >/dev/null 2>&1 || true
 systemctl enable --now rlink-limpiar.timer >/dev/null 2>&1 || true
 
+# Que el rlink-reporte nuevo entre en uso ya (si no, sigue corriendo el viejo hasta el reboot).
+# rlink-cmd no se reinicia acá: este script corre adentro de su "update" y lo cortaría antes de
+# mandar el ack. Se reinicia solo 10 s después, cuando el ack ya salió.
+systemctl try-restart rlink-reporte.service >/dev/null 2>&1 || true
+systemd-run --on-active=10 --unit=rlink-cmd-restart-$$ systemctl try-restart rlink-cmd.service >/dev/null 2>&1 || true
+
 cat <<EOF
 
 Listo. Los cambios activos sin reboot: servicios rlink-*, permisos de la

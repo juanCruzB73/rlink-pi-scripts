@@ -24,6 +24,10 @@
 #   hdmi_status        connected / disconnected / unknown. Lo lee de /sys/class/drm. Permite ver
 #                      desde el admin si una Pi está viva pero la tele sin señal.
 #
+# Además de las muestras, cada envío lleva el estado de Tailscale (nombre e IP 100.x en el
+# tailnet), con el que el admin arma el `ssh rladmin@<nombre>`. Si Tailscale no está instalado
+# o no está conectado, no va nada y el admin lo muestra como sin túnel.
+#
 # Identidad: la primera vez genera /etc/rlink-agent-key (48 caracteres hex, legible por todos).
 # kiosk.sh la pasa a la página en ?agent=, y así el servidor sabe que este agente y el navegador
 # son el mismo equipo. Si el agente reporta antes de que el navegador se vincule, el equipo
@@ -153,12 +157,23 @@ muestra() {
     "$pct" "$(nz "$temp")" "$thr" "$(cut -d. -f1 /proc/uptime)" "$(nz "$(chromium_uptime)")" "$(red)" "$(disco)" "$(hdmi)"
 }
 
+# Nombre e IP de esta Pi en el tailnet, como campo JSON (con la coma adelante), o nada si
+# Tailscale no está instalado o no está conectado (`tailscale status` sale con error).
+# La primera línea de `tailscale status --self --peers=false` es: IP  nombre  usuario  so  ...
+tailscale_json() {
+  command -v tailscale >/dev/null || return 0
+  local ip nombre
+  read -r ip nombre _ < <(timeout 5 tailscale status --self --peers=false 2>/dev/null | head -n 1) || return 0
+  [ -n "$ip" ] && [ -n "$nombre" ] || return 0
+  printf ',"tailscale":{"hostname":"%s","ip":"%s"}' "$(json_str "$nombre")" "$(json_str "$ip")"
+}
+
 # Manda hasta LOTE muestras pendientes; si el servidor responde 2xx, las saca del archivo.
 enviar() {
   [ -s "$PENDIENTES" ] || return 0
   local n cuerpo codigo
   n=$(head -n "$LOTE" "$PENDIENTES" | wc -l)
-  cuerpo=$(printf '{"host":"%s","samples":[%s]}' "$(hostname)" "$(head -n "$LOTE" "$PENDIENTES" | paste -sd, -)")
+  cuerpo=$(printf '{"host":"%s"%s,"samples":[%s]}' "$(hostname)" "$(tailscale_json)" "$(head -n "$LOTE" "$PENDIENTES" | paste -sd, -)")
   codigo=$(curl -sS -o /dev/null -w '%{http_code}' -m 30 -X POST \
     -H "Content-Type: application/json" -H "X-Agent-Key: $KEY" \
     --data-binary "$cuerpo" "$RLINK_SERVER/player/agent/metrics" 2>/dev/null)
