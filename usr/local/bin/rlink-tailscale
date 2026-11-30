@@ -1,24 +1,25 @@
 #!/bin/bash
-# /usr/local/bin/rlink-tailscale — une la Pi al tailnet sola, sin tocar nada a mano
+# /usr/local/bin/rlink-tailscale — une la Pi al tailnet sola, sin consola
 #
-# Lo corre rlink-tailscale.service en cada arranque. Si la Pi ya está en el tailnet no hace nada;
-# si no (primera vez que arranca una Pi grabada con la imagen), hace `tailscale up` con la clave
-# guardada en la imagen. Así cada Pi aparece en el tailnet como rlink-<serie> y, al minuto,
-# rlink-reporte le pasa ese nombre al admin (ficha → "ssh rladmin@rlink-<serie>").
+# Lo corre rlink-tailscale.service en cada arranque. Si la Pi ya está en el tailnet no hace nada.
+# Si no, le pide una clave al admin (POST /player/agent/tailscale_key con la clave del agente) y
+# hace `tailscale up` con ella.
 #
-# La clave (no va en el repo; se pone en la imagen antes de clonarla, ver docs/imagen-pi.md):
-#   /etc/rlink-tailscale-key            root 600. La que usa la imagen.
-#   /boot/firmware/rlink-tailscale-key  alternativa: se puede dejar desde Windows en la SD ya
-#                                       grabada. Se mueve a /etc y se borra de /boot (FAT, la
-#                                       lee cualquiera que tenga la SD).
-# Conviene que sea el secreto de un cliente OAuth de Tailscale (tskey-client-...): no vence. Una
-# auth key común vence a los 90 días como máximo, y una imagen grabada después de eso no se une.
+# El admin entrega la clave recién cuando el equipo está vinculado a una pantalla (el usuario
+# escaneó el QR, configuró el Wi-Fi y cargó el código en el admin). Hasta entonces responde 403,
+# este script sale con error y systemd lo vuelve a correr al minuto. Es una clave de un solo uso
+# que vence en 1 hora: en la imagen y en la SD no queda ningún secreto de Tailscale.
 #
 # Nombre en el tailnet: rlink-<últimos 6 del número de serie del SoC>. Es único por placa y no
 # depende del hostname (todas las Pis grabadas con la imagen comparten el hostname de la imagen).
 #
+# Alternativa manual (sin admin): una clave en /etc/rlink-tailscale-key, o en
+# /boot/firmware/rlink-tailscale-key desde Windows (se mueve a /etc y se borra de /boot).
+#
 # Log: journalctl -u rlink-tailscale
 
+RLINK_SERVER=${RLINK_SERVER:-https://carteleria.rlink.com.ar}
+AGENT_KEY_FILE=/etc/rlink-agent-key
 KEY_FILE=/etc/rlink-tailscale-key
 BOOT_KEY_FILES=(/boot/firmware/rlink-tailscale-key /boot/rlink-tailscale-key)
 TAG=${RLINK_TAILSCALE_TAG:-tag:pi-cartel}
@@ -30,7 +31,14 @@ if ! command -v tailscale >/dev/null; then
   exit 0
 fi
 
-# Clave dejada en la partición de arranque: pasa a /etc y se borra de ahí.
+# ¿Ya está en el tailnet? BackendState "Running" = logueado y conectado.
+estado=$(tailscale status --json 2>/dev/null | grep -o '"BackendState": *"[A-Za-z]*"' | head -n 1 | grep -o '[A-Za-z]*"$' | tr -d '"')
+if [ "$estado" = "Running" ]; then
+  log "ya está en el tailnet"
+  exit 0
+fi
+
+# Clave manual dejada en la partición de arranque: pasa a /etc y se borra de ahí.
 for f in "${BOOT_KEY_FILES[@]}"; do
   if [ -s "$f" ]; then
     install -m 600 -o root -g root "$f" "$KEY_FILE" && rm -f "$f"
@@ -39,33 +47,43 @@ for f in "${BOOT_KEY_FILES[@]}"; do
   fi
 done
 
-# ¿Ya está en el tailnet? BackendState "Running" = logueado y conectado.
-estado=$(tailscale status --json 2>/dev/null | grep -o '"BackendState": *"[A-Za-z]*"' | head -n 1 | grep -o '[A-Za-z]*"$' | tr -d '"')
-if [ "$estado" = "Running" ]; then
-  log "ya está en el tailnet"
-  exit 0
-fi
-
-if [ ! -s "$KEY_FILE" ]; then
-  log "no hay clave en $KEY_FILE: no se une al tailnet (estado: ${estado:-desconocido})"
-  exit 0
+if [ -s "$KEY_FILE" ]; then
+  clave=$(cat "$KEY_FILE")
+  # Un secreto OAuth necesita decir cómo crear el equipo: no efímero y preautorizado.
+  case "$clave" in
+    tskey-client-*) [[ "$clave" == *\?* ]] || clave="$clave?ephemeral=false&preauthorized=true" ;;
+  esac
+else
+  # La clave del agente la genera rlink-reporte en el primer arranque.
+  if [ ! -s "$AGENT_KEY_FILE" ]; then
+    log "todavía no hay $AGENT_KEY_FILE; reintento"
+    exit 1
+  fi
+  respuesta=$(curl -sS -m 30 -w '\n%{http_code}' -X POST -H "X-Agent-Key: $(cat "$AGENT_KEY_FILE")" \
+    "$RLINK_SERVER/player/agent/tailscale_key" 2>/dev/null)
+  codigo=$(printf '%s' "$respuesta" | tail -n 1)
+  case "$codigo" in
+    200) ;;
+    403) log "el equipo todavía no está vinculado a una pantalla; reintento"; exit 1 ;;
+    429) log "el admin ya dio una clave hace poco; reintento"; exit 1 ;;
+    503) log "el admin no tiene Tailscale configurado; reintento"; exit 1 ;;
+    *)   log "el admin respondió ${codigo:-sin respuesta} (¿sin internet?); reintento"; exit 1 ;;
+  esac
+  clave=$(printf '%s' "$respuesta" | head -n -1 | grep -o '"auth_key":"[^"]*"' | cut -d'"' -f4)
+  if [ -z "$clave" ]; then
+    log "respuesta del admin sin clave; reintento"
+    exit 1
+  fi
 fi
 
 serie=$(awk -F': *' '/^Serial/ {print $2}' /proc/cpuinfo | tail -c 7)
 [ -n "$serie" ] || serie=$(cut -c1-6 /etc/machine-id)
 nombre="rlink-$serie"
 
-clave=$(cat "$KEY_FILE")
-# Un secreto OAuth necesita decir cómo crear el equipo: no efímero (que no se borre si se
-# apaga) y preautorizado (que no espere aprobación en la consola).
-case "$clave" in
-  tskey-client-*) [[ "$clave" == *\?* ]] || clave="$clave?ephemeral=false&preauthorized=true" ;;
-esac
-
 log "uniéndose al tailnet como $nombre ($TAG)"
 if tailscale up --auth-key="$clave" --hostname="$nombre" --advertise-tags="$TAG" --ssh --timeout=60s; then
   log "listo: $(tailscale ip -4 2>/dev/null | head -n 1)"
 else
-  log "tailscale up falló; systemd reintenta en 1 minuto"
+  log "tailscale up falló; reintento"
   exit 1
 fi

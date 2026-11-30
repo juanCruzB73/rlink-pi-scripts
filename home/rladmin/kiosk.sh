@@ -37,11 +37,26 @@ unclutter -idle 0.5 -root &
 # hostname del equipo; ?agent= es la clave de rlink-reporte, para que el servidor una las
 # métricas de la Pi con este navegador. Ver docs/plan-vinculacion-dispositivos.md.
 # (Antes abría la raíz del sitio, que lleva al login del admin.)
-AGENT=$(cat /etc/rlink-agent-key 2>/dev/null)
-URL="https://carteleria.rlink.com.ar/player?host=$(hostname)&agent=${AGENT}"
+#
+# La clave la genera rlink-reporte en el primer arranque (o después de rlink-reset). Si Chromium
+# abre antes, la URL sale sin agent= y el servidor crea dos equipos para la misma Pi (uno del
+# navegador y otro del agente) que no se unen nunca. Por eso se espera a que exista (hasta 60 s;
+# después abre igual para no dejar la pantalla negra) y se vuelve a leer cada vez que se relanza
+# Chromium, por si cambió.
+clave_agente() {
+  local k
+  for _ in $(seq 60); do
+    k=$(cat /etc/rlink-agent-key 2>/dev/null)
+    [ ${#k} -eq 48 ] && { echo "$k"; return; }
+    sleep 1
+  done
+}
 
 # Ejecutar Chromium y reiniciarlo si se cierra
 while true; do
+
+    AGENT=$(clave_agente)
+    URL="https://carteleria.rlink.com.ar/player?host=$(hostname)&agent=${AGENT}"
 
     # --kiosk                             pantalla completa, sin barras ni forma de salir
     # --no-first-run                      sin el asistente de primer uso

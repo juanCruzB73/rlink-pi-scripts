@@ -47,13 +47,41 @@ if ! command -v mosquitto_sub >/dev/null 2>&1; then
 fi
 
 # 2c. Tailscale (SSH remoto). Lo instala con el script oficial si no está. El alta en el tailnet
-# no la hace install.sh sino rlink-tailscale en cada arranque, con la clave de
-# /etc/rlink-tailscale-key (ver docs/imagen-pi.md).
+# no la hace install.sh sino rlink-tailscale en cada arranque: le pide una clave al admin cuando el
+# equipo queda vinculado a una pantalla (ver docs/imagen-pi.md).
 if ! command -v tailscale >/dev/null 2>&1; then
   log "Instalando Tailscale"
   curl -fsSL https://tailscale.com/install.sh | sh
 fi
 systemctl enable --now tailscaled >/dev/null 2>&1 || true
+
+# 2d. Repo de scripts en /opt, para "Actualizar ahora" del admin (rlink-cmd update hace git pull
+# en /opt/rlink-scripts y vuelve a correr este install.sh). Si este install.sh se corrió desde
+# otra copia (por ejemplo /tmp), igual deja el clon listo. Sin internet avisa y sigue: lo demás
+# se instala igual y se puede volver a correr después.
+REPO_URL=${RLINK_REPO_URL:-https://github.com/juanCruzB73/rlink-pi-scripts}
+REPO_DIR=/opt/rlink-pi-scripts
+if ! command -v git >/dev/null 2>&1; then
+  log "Instalando git"
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+fi
+if [ ! -d "$REPO_DIR/.git" ]; then
+  log "Clonando $REPO_URL en $REPO_DIR"
+  git clone --quiet "$REPO_URL" "$REPO_DIR" || log "AVISO: no se pudo clonar (¿sin internet?); el update remoto no va a andar hasta volver a correr install.sh"
+fi
+# /opt/rlink-scripts es la ruta que usa rlink-cmd.service. Si ya es una carpeta de verdad (otra
+# instalación), no se toca.
+if [ -d "$REPO_DIR/.git" ] && { [ -L /opt/rlink-scripts ] || [ ! -e /opt/rlink-scripts ]; }; then
+  ln -sfn "$REPO_DIR" /opt/rlink-scripts
+fi
+
+# 2e. Política de Chromium: que el player pueda pedirle cosas a IPs de la red local sin que
+# Chromium pregunte (Local Network Access). Hace falta para streams HLS servidos en la red del
+# local (videolink.rlink.com.ar resuelve a 192.168.x.x). Como es una política del sistema y no
+# del perfil, sobrevive a rlink-reset y a que se borre el perfil de Chromium.
+log "Instalando política de Chromium (acceso a red local para el player)"
+install -D -m 644 "$aqui/etc/chromium/policies/managed/rlink.json" /etc/chromium/policies/managed/rlink.json
 
 # 3. Servicios y timers systemd
 log "Instalando units"

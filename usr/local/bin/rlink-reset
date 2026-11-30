@@ -19,6 +19,18 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 
 [ "$(id -u)" -eq 0 ] || { echo "corré con sudo"; exit 1; }
 
+# Primero se cierra el kiosco: si Chromium sigue abierto mientras se borra su perfil, al cerrarse
+# vuelve a escribir el localStorage (con la clave del equipo anterior) y la Pi reaparece en el
+# admin como dos equipos. Se corta kiosk.sh antes que Chromium para que no lo relance.
+log "Cerrando el kiosco (la pantalla queda negra hasta el reboot)..."
+pkill -f /home/rladmin/kiosk.sh 2>/dev/null || true
+pkill -x chromium 2>/dev/null || true
+for _ in $(seq 20); do
+  pgrep -x chromium >/dev/null || break
+  sleep 0.5
+done
+pkill -9 -x chromium 2>/dev/null || true
+
 log "Limpiando clave del agente..."
 rm -f /etc/rlink-agent-key
 
@@ -26,9 +38,10 @@ log "Limpiando modo guardado..."
 rm -rf /run/rlink-setup
 
 log "Limpiando perfiles de Wi-Fi guardados en NetworkManager..."
-for conn in $(nmcli -t -f NAME connection show 2>/dev/null | grep -v "^RLINK-SETUP$" || true); do
-  nmcli connection delete "$conn" 2>/dev/null || true
-done
+# Línea por línea: hay nombres con espacios ("Wired connection 1").
+nmcli -t -f NAME connection show 2>/dev/null | grep -v "^RLINK-SETUP$" | while IFS= read -r conn; do
+  [ -n "$conn" ] && nmcli connection delete "$conn" >/dev/null 2>&1 || true
+done || true
 
 log "Limpiando métricas pendientes..."
 rm -rf /var/lib/rlink-reporte
