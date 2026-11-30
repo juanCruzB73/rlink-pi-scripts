@@ -31,8 +31,8 @@ install -o rladmin -g rladmin -m 644 \
   /home/rladmin/.config/openbox/autostart
 
 # 2. Binarios en /usr/local/bin
-log "Instalando rlink-arranque, rlink-reporte, rlink-medir, rlink-setup, rlink-reset, rlink-limpiar, rlink-cmd"
-for b in rlink-arranque rlink-reporte rlink-medir rlink-setup rlink-reset rlink-limpiar rlink-cmd; do
+log "Instalando rlink-arranque, rlink-reporte, rlink-medir, rlink-setup, rlink-reset, rlink-limpiar, rlink-cmd, rlink-tailscale"
+for b in rlink-arranque rlink-reporte rlink-medir rlink-setup rlink-reset rlink-limpiar rlink-cmd rlink-tailscale; do
   if [ -f "$aqui/usr/local/bin/$b" ]; then
     install -m 755 "$aqui/usr/local/bin/$b" "/usr/local/bin/$b"
   fi
@@ -46,9 +46,18 @@ if ! command -v mosquitto_sub >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mosquitto-clients
 fi
 
+# 2c. Tailscale (SSH remoto). Lo instala con el script oficial si no está. El alta en el tailnet
+# no la hace install.sh sino rlink-tailscale en cada arranque, con la clave de
+# /etc/rlink-tailscale-key (ver docs/imagen-pi.md).
+if ! command -v tailscale >/dev/null 2>&1; then
+  log "Instalando Tailscale"
+  curl -fsSL https://tailscale.com/install.sh | sh
+fi
+systemctl enable --now tailscaled >/dev/null 2>&1 || true
+
 # 3. Servicios y timers systemd
 log "Instalando units"
-for u in rlink-reporte.service rlink-setup.service rlink-limpiar.service rlink-limpiar.timer rlink-cmd.service; do
+for u in rlink-reporte.service rlink-setup.service rlink-limpiar.service rlink-limpiar.timer rlink-cmd.service rlink-tailscale.service; do
   if [ -f "$aqui/etc/systemd/system/$u" ]; then
     install -m 644 "$aqui/etc/systemd/system/$u" "/etc/systemd/system/$u"
   fi
@@ -106,6 +115,7 @@ systemctl daemon-reload
 systemctl enable rlink-reporte.service >/dev/null 2>&1 || true
 systemctl enable rlink-setup.service   >/dev/null 2>&1 || true
 systemctl enable rlink-cmd.service     >/dev/null 2>&1 || true
+systemctl enable rlink-tailscale.service >/dev/null 2>&1 || true
 systemctl enable --now rlink-limpiar.timer >/dev/null 2>&1 || true
 
 # Que el rlink-reporte nuevo entre en uso ya (si no, sigue corriendo el viejo hasta el reboot).

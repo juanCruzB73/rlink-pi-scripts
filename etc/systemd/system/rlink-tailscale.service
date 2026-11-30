@@ -1,0 +1,23 @@
+# /etc/systemd/system/rlink-tailscale.service — une la Pi al tailnet en el arranque
+#
+# Corre /usr/local/bin/rlink-tailscale una vez por arranque. Si la Pi ya está en el tailnet
+# termina enseguida; si no, hace `tailscale up` con la clave de la imagen. Si falla (sin red
+# todavía, por ejemplo en modo configuración Wi-Fi), reintenta cada minuto hasta lograrlo.
+#
+# Log: journalctl -u rlink-tailscale
+
+[Unit]
+Description=rlink-tailscale: une la Pi al tailnet (SSH remoto)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rlink-tailscale
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
