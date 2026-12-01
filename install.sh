@@ -11,7 +11,6 @@
 #
 # Volvelo a correr cuantas veces quieras: cada paso verifica antes de
 # cambiar.
-#testing update buttonnnn
 set -euo pipefail
 
 aqui="$(cd "$(dirname "$0")" && pwd)"
@@ -85,7 +84,7 @@ install -D -m 644 "$aqui/etc/chromium/policies/managed/rlink.json" /etc/chromium
 
 # 3. Servicios y timers systemd
 log "Instalando units"
-for u in rlink-reporte.service rlink-setup.service rlink-limpiar.service rlink-limpiar.timer rlink-cmd.service rlink-tailscale.service; do
+for u in rlink-reporte.service rlink-setup.service rlink-limpiar.service rlink-limpiar.timer rlink-cmd.service rlink-tailscale.service rlink-tailscale.timer; do
   if [ -f "$aqui/etc/systemd/system/$u" ]; then
     install -m 644 "$aqui/etc/systemd/system/$u" "/etc/systemd/system/$u"
   fi
@@ -144,6 +143,7 @@ systemctl enable rlink-reporte.service >/dev/null 2>&1 || true
 systemctl enable rlink-setup.service   >/dev/null 2>&1 || true
 systemctl enable rlink-cmd.service     >/dev/null 2>&1 || true
 systemctl enable rlink-tailscale.service >/dev/null 2>&1 || true
+systemctl enable --now rlink-tailscale.timer >/dev/null 2>&1 || true
 systemctl enable --now rlink-limpiar.timer >/dev/null 2>&1 || true
 
 # Que el rlink-reporte nuevo entre en uso ya (si no, sigue corriendo el viejo hasta el reboot).

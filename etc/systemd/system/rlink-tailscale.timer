@@ -1,0 +1,15 @@
+# /etc/systemd/system/rlink-tailscale.timer — vuelve a correr rlink-tailscale cada 30 min
+#
+# Si la Pi entró al tailnet sin tag (la política no tiene tag:pi-cartel en tagOwners), su sesión
+# vence y queda "Logged out". Con esto se re-une sola, sin consola. Si está conectada,
+# rlink-tailscale termina enseguida sin hacer nada.
+
+[Unit]
+Description=rlink-tailscale: revisa cada 30 min que la Pi siga en el tailnet
+
+[Timer]
+OnBootSec=30min
+OnUnitInactiveSec=30min
+
+[Install]
+WantedBy=timers.target

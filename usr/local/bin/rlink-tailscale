@@ -80,10 +80,26 @@ serie=$(awk -F': *' '/^Serial/ {print $2}' /proc/cpuinfo | tail -c 7)
 [ -n "$serie" ] || serie=$(cut -c1-6 /etc/machine-id)
 nombre="rlink-$serie"
 
-log "uniéndose al tailnet como $nombre ($TAG)"
 # --reset: si la Pi ya estuvo en el tailnet con otras opciones (p. ej. alta manual sin tag, cuya
 # clave venció y quedó "Logged out"), `tailscale up` se niega a cambiar sin repetirlas todas.
-if tailscale up --reset --auth-key="$clave" --hostname="$nombre" --advertise-tags="$TAG" --ssh --timeout=60s; then
+unirse() {
+  tailscale up --reset --auth-key="$clave" --hostname="$nombre" --ssh --timeout=60s "$@" 2>&1
+}
+
+# Con tag, el equipo no vence. Pero el tag tiene que existir en tagOwners de la política del
+# tailnet; si no existe, Tailscale responde "requested tags ... invalid or not permitted" y en
+# ese caso entra sin tag, como equipo del dueño de la clave. Ese vence (180 días por defecto):
+# rlink-tailscale.timer lo vuelve a correr cada 30 min y lo re-une solo cuando queda deslogueado.
+log "uniéndose al tailnet como $nombre ($TAG)"
+salida=$(unirse --advertise-tags="$TAG"); ok=$?
+[ -n "$salida" ] && echo "$salida"
+if [ $ok -ne 0 ] && grep -q "tags.*invalid or not permitted" <<<"$salida"; then
+  log "el tailnet no acepta $TAG (falta en tagOwners); entro sin tag"
+  salida=$(unirse --advertise-tags=); ok=$?
+  [ -n "$salida" ] && echo "$salida"
+fi
+
+if [ $ok -eq 0 ]; then
   log "listo: $(tailscale ip -4 2>/dev/null | head -n 1)"
 else
   log "tailscale up falló; reintento"

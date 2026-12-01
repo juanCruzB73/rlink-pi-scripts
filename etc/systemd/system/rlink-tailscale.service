@@ -1,8 +1,9 @@
 # /etc/systemd/system/rlink-tailscale.service — une la Pi al tailnet en el arranque
 #
-# Corre /usr/local/bin/rlink-tailscale una vez por arranque. Si la Pi ya está en el tailnet
-# termina enseguida; si no, le pide una clave al admin y hace `tailscale up`. Mientras no pueda
-# (sin internet, o el equipo todavía sin vincular a una pantalla), reintenta cada minuto.
+# Corre /usr/local/bin/rlink-tailscale en el arranque y cada 30 min (rlink-tailscale.timer). Si
+# la Pi ya está en el tailnet termina enseguida; si no (nunca se unió, o la sesión venció y quedó
+# deslogueada), le pide una clave al admin y hace `tailscale up`. Mientras no pueda (sin
+# internet, o el equipo todavía sin vincular a una pantalla), reintenta cada minuto.
 #
 # Log: journalctl -u rlink-tailscale
 
@@ -16,7 +17,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 Environment=RLINK_SERVER=https://carteleria.rlink.com.ar
 ExecStart=/usr/local/bin/rlink-tailscale
-RemainAfterExit=yes
+# Sin RemainAfterExit: el timer tiene que poder volver a correrlo.
 Restart=on-failure
 RestartSec=60
 
