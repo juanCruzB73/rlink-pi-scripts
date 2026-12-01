@@ -81,7 +81,9 @@ serie=$(awk -F': *' '/^Serial/ {print $2}' /proc/cpuinfo | tail -c 7)
 nombre="rlink-$serie"
 
 log "uniéndose al tailnet como $nombre ($TAG)"
-if tailscale up --auth-key="$clave" --hostname="$nombre" --advertise-tags="$TAG" --ssh --timeout=60s; then
+# --reset: si la Pi ya estuvo en el tailnet con otras opciones (p. ej. alta manual sin tag, cuya
+# clave venció y quedó "Logged out"), `tailscale up` se niega a cambiar sin repetirlas todas.
+if tailscale up --reset --auth-key="$clave" --hostname="$nombre" --advertise-tags="$TAG" --ssh --timeout=60s; then
   log "listo: $(tailscale ip -4 2>/dev/null | head -n 1)"
 else
   log "tailscale up falló; reintento"
