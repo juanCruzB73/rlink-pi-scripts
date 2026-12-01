@@ -13,7 +13,7 @@ After=network-online.target rlink-reporte.service
 
 [Service]
 Type=simple
-Environment=RLINK_MQTT_HOST=carteleria.rlink.com.ar
+Environment=RLINK_MQTT_HOST=alvear.reclamos311.com.ar
 Environment=RLINK_MQTT_PORT=1883
 Environment=RLINK_SCRIPTS_DIR=/opt/rlink-scripts
 ExecStart=/usr/local/bin/rlink-cmd

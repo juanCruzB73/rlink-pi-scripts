@@ -1,29 +1,67 @@
 #!/bin/bash
-# /usr/local/bin/rlink-reset — resetea la Pi a estado "recién instalada"
+# /usr/local/bin/rlink-reset — deja la Pi "de fábrica": como recién grabada, sin haberse conectado
+# nunca a nada. Un solo comando, sin pasos manuales.
 #
-# Borra:
-#   - Clave del agente (se generará nueva en el próximo arranque)
-#   - Modo guardado (setup/kiosk)
-#   - Configuraciones de Wi-Fi guardadas en NetworkManager
-#   - Métricas pendientes del reporte
-#   - Logs de setup
-#   - localStorage del navegador del kiosko
+# Uso:
+#   sudo rlink-reset            resetea y reinicia → arranca en modo configuración (QR) o, si tiene
+#                               cable con internet, directo al código de vinculación
+#   sudo rlink-reset --apagar   resetea y apaga (para sacar la SD y clonarla como imagen)
 #
-# Uso:   sudo rlink-reset
+# Qué borra (todo se regenera solo en el próximo arranque):
+#   1. Kiosco: cierra kiosk.sh y Chromium, y borra el perfil del navegador (localStorage con la
+#      vinculación, caché de media, Service Worker).
+#   2. Identidad: clave del agente (/etc/rlink-agent-key), modo guardado, métricas pendientes. Antes
+#      de borrar la clave limpia la presencia retenida de esta Pi en el broker MQTT.
+#   3. Tailscale: logout y estado local (/var/lib/tailscale), clave manual. La Pi se vuelve a unir
+#      sola, con nombre y tag, cuando la vinculen de nuevo.
+#   4. Redes: borra TODOS los perfiles Wi-Fi (menos la red de rescate RLINK-SETUP) y los perfiles de
+#      cable, y crea uno limpio "rlink-cable" por DHCP. Así el cable SIEMPRE anda después del
+#      reset. (La versión anterior borraba también el perfil del cable y no lo recreaba: con
+#      Ethernet enchufado la Pi quedaba en el QR para siempre.)
+#   5. Rastros: logs de los servicios rlink-*, journal, historial de bash, llaves SSH del equipo
+#      (se generan nuevas en el momento), portal cautivo.
 #
-# Después de ejecutar, reinicia la Pi: sudo reboot
+# Qué NO toca: los scripts instalados, la configuración de systemd (incluido el broker MQTT de
+# rlink-cmd si tiene un override), la contraseña de rladmin, el sistema operativo.
+#
+# Si se corre por SSH, se desprende de la sesión (la conexión se corta al rehacer la red) y deja
+# todo en /root/rlink-reset.log.
+#
+# Después de correrlo, borrá el equipo viejo en Admin → Dispositivos: la Pi va a aparecer como uno
+# nuevo con otro código.
 
-set -euo pipefail
+set -uo pipefail
+
+[ "$(id -u)" -eq 0 ] || { echo "corré con sudo: sudo rlink-reset"; exit 1; }
+
+FINAL=reboot
+for a in "$@"; do
+  case "$a" in
+    --apagar) FINAL=poweroff ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    *) echo "opción desconocida: $a (ver rlink-reset --help)"; exit 1 ;;
+  esac
+done
+
+LOGF=/root/rlink-reset.log
+
+# Por SSH: re-lanzarse desprendido para que cortar la red no mate el reset a la mitad.
+if [ -n "${SSH_CONNECTION:-}" ] && [ -z "${RLINK_RESET_DETACHED:-}" ]; then
+  echo "Corriendo desprendido de la sesión SSH (la conexión se va a cortar)."
+  echo "Progreso en $LOGF. La Pi se va a $( [ "$FINAL" = reboot ] && echo reiniciar || echo apagar ) sola al terminar."
+  RLINK_RESET_DETACHED=1 setsid -f "$0" "$@" >"$LOGF" 2>&1 </dev/null
+  exit 0
+fi
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 
-[ "$(id -u)" -eq 0 ] || { echo "corré con sudo"; exit 1; }
-
+# ---------------------------------------------------------------- 1. kiosco y servicios
 # Primero se cierra el kiosco: si Chromium sigue abierto mientras se borra su perfil, al cerrarse
 # vuelve a escribir el localStorage (con la clave del equipo anterior) y la Pi reaparece en el
 # admin como dos equipos. Se corta kiosk.sh antes que Chromium para que no lo relance.
-log "Cerrando el kiosco (la pantalla queda negra hasta el reboot)..."
+log "1/5 Cerrando el kiosco y los servicios (la pantalla queda negra hasta el reinicio)..."
 pkill -f /home/rladmin/kiosk.sh 2>/dev/null || true
+pkill -f /usr/local/bin/rlink-arranque 2>/dev/null || true
 pkill -x chromium 2>/dev/null || true
 for _ in $(seq 20); do
   pgrep -x chromium >/dev/null || break
@@ -31,42 +69,87 @@ for _ in $(seq 20); do
 done
 pkill -9 -x chromium 2>/dev/null || true
 
-log "Limpiando clave del agente..."
-rm -f /etc/rlink-agent-key
+# Que ningún servicio regenere la clave o escriba algo mientras borramos.
+for s in rlink-reporte rlink-cmd rlink-tailscale rlink-setup rlink-limpiar.timer; do
+  systemctl stop "$s" 2>/dev/null || true
+done
 
-log "Limpiando modo guardado..."
-rm -rf /run/rlink-setup
-
-log "Limpiando perfiles de Wi-Fi guardados en NetworkManager..."
-# Línea por línea: hay nombres con espacios ("Wired connection 1").
-nmcli -t -f NAME connection show 2>/dev/null | grep -v "^RLINK-SETUP$" | while IFS= read -r conn; do
-  [ -n "$conn" ] && nmcli connection delete "$conn" >/dev/null 2>&1 || true
-done || true
-
-log "Limpiando métricas pendientes..."
-rm -rf /var/lib/rlink-reporte
-
-log "Limpiando logs de setup..."
-rm -f /var/log/rlink-setup.log
-
-log "Limpiando localStorage del navegador del kiosko (rladmin)..."
-rm -rf /home/rladmin/.config/chromium
-rm -rf /home/rladmin/.cache/chromium
+log "    Borrando el perfil del navegador..."
+rm -rf /home/rladmin/.config/chromium /home/rladmin/.cache/chromium
 chown -R rladmin:rladmin /home/rladmin/.config /home/rladmin/.cache 2>/dev/null || true
 
-log "Limpiando portal cautivo de configuración..."
+# ---------------------------------------------------------------- 2. identidad
+log "2/5 Borrando la identidad del equipo..."
+KEY=$(cat /etc/rlink-agent-key 2>/dev/null || true)
+if [ -n "$KEY" ] && command -v mosquitto_pub >/dev/null; then
+  # El broker guarda "online/offline" retenido de esta Pi. Un mensaje retenido vacío lo borra, así
+  # la identidad vieja no queda colgada en el broker.
+  host=$(systemctl show rlink-cmd -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^RLINK_MQTT_HOST=//p' | tail -n1)
+  port=$(systemctl show rlink-cmd -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^RLINK_MQTT_PORT=//p' | tail -n1)
+  if [ -n "$host" ]; then
+    timeout 10 mosquitto_pub -h "$host" -p "${port:-1883}" -r -n -t "pi/$KEY/status" 2>/dev/null \
+      && log "    Presencia retenida borrada del broker $host" \
+      || log "    (no se pudo limpiar el broker $host; no es grave)"
+  fi
+fi
+rm -f /etc/rlink-agent-key
+rm -rf /run/rlink-setup /var/lib/rlink-reporte
+
+# ---------------------------------------------------------------- 3. tailscale
+log "3/5 Sacando la Pi del tailnet..."
+if command -v tailscale >/dev/null; then
+  timeout 15 tailscale logout 2>/dev/null || true
+  systemctl stop tailscaled 2>/dev/null || true
+  rm -rf /var/lib/tailscale/*
+fi
+rm -f /etc/rlink-tailscale-key /boot/firmware/rlink-tailscale-key /boot/rlink-tailscale-key
+
+# ---------------------------------------------------------------- 5. rastros (antes de la red)
+log "4/5 Borrando logs, historial y llaves SSH del equipo..."
+rm -f /var/log/rlink-setup.log /var/log/rlink-*.log
+rm -f /home/rladmin/.bash_history /root/.bash_history
 rm -f /etc/NetworkManager/dnsmasq-shared.d/rlink-captive.conf
+# Marca de "forzar configuración": forzado no revisa el cable, así que no la queremos.
+rm -f /boot/firmware/rlink-setup /boot/rlink-setup /boot/firmware/rlink-wifi.txt /boot/rlink-wifi.txt
+# Llaves SSH nuevas ya mismo (si se borraran sin regenerar, sshd no levantaría).
+if ls /etc/ssh/ssh_host_*key >/dev/null 2>&1; then
+  rm -f /etc/ssh/ssh_host_*
+  ssh-keygen -A >/dev/null 2>&1 || true
+fi
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 
-cat <<EOF
+# ---------------------------------------------------------------- 4. redes (lo último: corta SSH)
+log "5/5 Rehaciendo las redes: sin Wi-Fi guardados, cable por DHCP..."
+nmcli -t -f NAME,TYPE connection show 2>/dev/null | while IFS=: read -r name type; do
+  [ -n "$name" ] || continue
+  case "$type" in
+    802-11-wireless)
+      [ "$name" = "RLINK-SETUP" ] && continue   # red de rescate, parte de la imagen
+      nmcli connection delete "$name" >/dev/null 2>&1 && log "    Wi-Fi borrado: $name" ;;
+    802-3-ethernet)
+      nmcli connection delete "$name" >/dev/null 2>&1 && log "    Cable borrado: $name" ;;
+  esac
+done || true
+# Restos de Wi-Fi que NetworkManager no lista (archivos sueltos o generados por netplan).
+grep -lsE '^type=(wifi|802-11-wireless)' /etc/NetworkManager/system-connections/* 2>/dev/null \
+  | xargs -r grep -LE '^ssid=RLINK-SETUP$' | xargs -r rm -f
+grep -lsE '^\s*wifis:' /etc/netplan/*.yaml 2>/dev/null | xargs -r rm -f
 
-✓ Pi reset a estado de recién instalada.
+# Perfil de cable limpio: DHCP, se conecta solo, con prioridad sobre el Wi-Fi.
+ETH=$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}')
+if [ -n "$ETH" ]; then
+  nmcli connection add type ethernet ifname "$ETH" con-name rlink-cable \
+    autoconnect yes connection.autoconnect-priority 10 \
+    ipv4.method auto ipv6.method auto >/dev/null 2>&1 \
+    && log "    Cable listo: rlink-cable ($ETH, DHCP)" \
+    || log "    ¡No se pudo crear el perfil de cable! Revisar nmcli."
+else
+  log "    Esta Pi no tiene puerto Ethernet; sin perfil de cable."
+fi
 
-Próximo arranque:
-  - Se generará una clave de agente nueva
-  - NetworkManager no tendrá redes guardadas
-  - El modo será "setup" (si no detecta cable)
-  - Emitirá su propio Wi-Fi "Rlink-XXXX"
-
-Para terminar: sudo reboot
-
-EOF
+sync
+log "Listo. Equipo de fábrica. $( [ "$FINAL" = reboot ] && echo 'Reiniciando...' || echo 'Apagando...' )"
+log "Acordate de borrar el equipo viejo en Admin → Dispositivos."
+sleep 2
+systemctl "$FINAL"

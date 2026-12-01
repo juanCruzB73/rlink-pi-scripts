@@ -31,7 +31,7 @@
 # Dependencias:  mosquitto-clients (para mosquitto_sub / mosquitto_pub)
 #
 # Configuración (variables de entorno, ver el .service):
-#   RLINK_MQTT_HOST    broker MQTT (carteleria.rlink.com.ar)
+#   RLINK_MQTT_HOST    broker MQTT (alvear.reclamos311.com.ar; tiene que ser el mismo que MQTT_HOST del servidor)
 #   RLINK_MQTT_PORT    1883 (sin TLS por ahora; subir a 8883 cuando esté el cert)
 #   RLINK_MQTT_USER    opcional
 #   RLINK_MQTT_PASS    opcional
@@ -39,7 +39,7 @@
 
 set -u
 
-RLINK_MQTT_HOST=${RLINK_MQTT_HOST:-carteleria.rlink.com.ar}
+RLINK_MQTT_HOST=${RLINK_MQTT_HOST:-alvear.reclamos311.com.ar}
 RLINK_MQTT_PORT=${RLINK_MQTT_PORT:-1883}
 RLINK_MQTT_USER=${RLINK_MQTT_USER:-}
 RLINK_MQTT_PASS=${RLINK_MQTT_PASS:-}
